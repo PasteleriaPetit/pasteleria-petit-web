@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { db } from "../../lib/firebase";
 import {
   collection,
   addDoc,
-  onSnapshot,
+  getDocs,
   doc,
   updateDoc,
   deleteDoc,
@@ -12,6 +12,16 @@ import {
 import { toast } from "react-toastify";
 import { cld } from "../../utils/cloudinary";
 import { compressContentImage } from "../../utils/compressContentImage";
+
+const PRODUCTS_CACHE_KEY = "petitplaisir:products_cache_v1";
+
+const clearProductsCache = () => {
+  try {
+    sessionStorage.removeItem(PRODUCTS_CACHE_KEY);
+  } catch (e) {
+    console.warn("No se pudo limpiar caché de productos:", e);
+  }
+};
 
 // ===== Helpers i18n =====
 const safeText = (v) => {
@@ -88,6 +98,7 @@ const inferLegacyPrices = (prices) => {
 
 export default function ProductsAdmin() {
   const [items, setItems] = useState([]);
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Form bilingüe + precios flexibles + rendimiento
   const [form, setForm] = useState({
@@ -112,13 +123,40 @@ export default function ProductsAdmin() {
   const [productToDelete, setProductToDelete] = useState(null);
   const [activeLangTab, setActiveLangTab] = useState("es");
 
-  useEffect(() => {
-    const refCol = collection(db, "products");
-    const unsub = onSnapshot(refCol, (snap) => {
+  const fetchProducts = useCallback(async () => {
+    try {
+      const snap = await getDocs(collection(db, "products"));
       setItems(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
-    return () => unsub();
+    } catch (err) {
+      console.error("Error cargando productos:", err);
+      toast.error("No se pudieron cargar los productos");
+    }
   }, []);
+
+  useEffect(() => {
+    fetchProducts();
+  }, [fetchProducts]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+
+    return items.filter((p) => {
+      const titleEs = getES(p.title).toLowerCase();
+      const titleEn = getEN(p.title).toLowerCase();
+      const catLabel = (p.category || labelFromKey(p.categoryKey) || "").toLowerCase();
+      const variantsText = Array.isArray(p.prices)
+        ? p.prices.map((x) => String(x?.label || "").toLowerCase()).join(" ")
+        : "";
+
+      return (
+        titleEs.includes(q) ||
+        titleEn.includes(q) ||
+        catLabel.includes(q) ||
+        variantsText.includes(q)
+      );
+    });
+  }, [items, searchQuery]);
 
   const validate = () => {
     if (!form.titleEs.trim()) {
@@ -232,12 +270,15 @@ export default function ProductsAdmin() {
 
       if (editingId) {
         await updateDoc(doc(db, "products", editingId), payload);
+        clearProductsCache();
         toast.success("✏️ Producto actualizado con éxito");
       } else {
         await addDoc(collection(db, "products"), payload);
+        clearProductsCache();
         toast.success("✅ Producto agregado con éxito");
       }
 
+      await fetchProducts();
       resetForm();
     } catch (err) {
       console.error("❌ Error guardando producto:", err);
@@ -276,8 +317,10 @@ export default function ProductsAdmin() {
     if (!productToDelete) return;
     try {
       await deleteDoc(doc(db, "products", productToDelete.id));
+      clearProductsCache();
       const name = safeText(productToDelete.title);
       toast.success(`🗑️ Producto "${name}" eliminado`);
+      await fetchProducts();
     } catch (err) {
       console.error("Error eliminando producto:", err);
       toast.error("❌ No se pudo eliminar el producto");
@@ -505,87 +548,119 @@ export default function ProductsAdmin() {
 
         {/* Listado */}
         <section>
-          <h2 className="font-display text-2xl text-wine mb-4">Listado</h2>
-          <div className="grid gap-4">
-            {items.map((p) => {
-              const titleEs = safeText(p.title);
-              const descEs = safeText(p.desc);
-              const portionEs = safeText(p.portion || p.rendimiento);
-              const catLabel = p.category || labelFromKey(p.categoryKey) || "";
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <h2 className="font-display text-2xl text-wine">
+              Listado ({filteredItems.length}
+              {searchQuery.trim() ? ` de ${items.length}` : ""})
+            </h2>
 
-              const prices = Array.isArray(p.prices) ? p.prices : [];
-              const pricesPreview =
-                prices.length > 0
-                  ? prices.slice(0, 3).map((x) => `${x.label}: $${x.amount}`).join(" · ")
-                  : `Pieza: $${p.priceUnit ?? "—"} · Kilo: ${p.priceKilo ? `$${p.priceKilo}` : "—"}`;
-
-              return (
-                <div
-                  key={p.id}
-                  className="bg-white border border-wine/20 p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            <div className="relative w-full sm:w-80">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar por nombre, categoría o variante..."
+                className="border border-rose/40 bg-white rounded-lg pl-3 pr-8 py-2 text-sm w-full focus:outline-none focus:border-wine"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-wineDark/60 hover:text-red text-sm"
+                  title="Limpiar búsqueda"
                 >
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-semibold text-wine break-words">{titleEs}</h3>
-                    <p className="text-sm text-wineDark/70 break-words">{descEs}</p>
-                    
-                    <div className="flex flex-wrap gap-2 items-center mt-2">
-                      <span className="text-xs bg-cream text-wineDark px-2 py-0.5 rounded border border-rose/30">
-                        {catLabel}
-                      </span>
-                      {portionEs && (
-                        <span className="text-xs bg-rose/20 text-wine px-2 py-0.5 rounded border border-rose/30 font-medium">
-                          👥 {portionEs}
+                  ✕
+                </button>
+              )}
+            </div>
+          </div>
+
+          {filteredItems.length === 0 ? (
+            <div className="bg-white border border-rose/30 rounded-xl p-6 text-center text-wineDark/70">
+              No se encontraron productos que coincidan con “{searchQuery.trim()}”.
+            </div>
+          ) : (
+            <div className="grid gap-4">
+              {filteredItems.map((p) => {
+                const titleEs = safeText(p.title);
+                const descEs = safeText(p.desc);
+                const portionEs = safeText(p.portion || p.rendimiento);
+                const catLabel = p.category || labelFromKey(p.categoryKey) || "";
+
+                const prices = Array.isArray(p.prices) ? p.prices : [];
+                const pricesPreview =
+                  prices.length > 0
+                    ? prices.slice(0, 3).map((x) => `${x.label}: $${x.amount}`).join(" · ")
+                    : `Pieza: $${p.priceUnit ?? "—"} · Kilo: ${p.priceKilo ? `$${p.priceKilo}` : "—"}`;
+
+                return (
+                  <div
+                    key={p.id}
+                    className="bg-white border border-wine/20 p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <h3 className="font-semibold text-wine break-words">{titleEs}</h3>
+                      <p className="text-sm text-wineDark/70 break-words">{descEs}</p>
+
+                      <div className="flex flex-wrap gap-2 items-center mt-2">
+                        <span className="text-xs bg-cream text-wineDark px-2 py-0.5 rounded border border-rose/30">
+                          {catLabel}
                         </span>
-                      )}
+                        {portionEs && (
+                          <span className="text-xs bg-rose/20 text-wine px-2 py-0.5 rounded border border-rose/30 font-medium">
+                            👥 {portionEs}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-wineDark/70 mt-2">{pricesPreview}</p>
                     </div>
 
-                    <p className="text-xs text-wineDark/70 mt-2">{pricesPreview}</p>
+                    <div className="flex gap-2">
+                      <button
+                        className="px-3 py-1 rounded border border-rose hover:bg-rose/10"
+                        onClick={() => {
+                          const normalizedFromDoc =
+                            Array.isArray(p.prices) && p.prices.length
+                              ? p.prices.map((x) => ({ label: x.label || "", amount: x.amount ?? "" }))
+                              : [
+                                  { label: "Pieza", amount: p.priceUnit ?? "" },
+                                  ...(p.priceKilo ? [{ label: "Kilo", amount: p.priceKilo }] : []),
+                                ];
+
+                          setForm({
+                            titleEs: getES(p.title),
+                            titleEn: getEN(p.title),
+                            descEs: getES(p.desc),
+                            descEn: getEN(p.desc),
+                            portionEs: getES(p.portion || p.rendimiento),
+                            portionEn: getEN(p.portion || p.rendimiento),
+                            categoryKey: p.categoryKey || "",
+                            img: p.img || "",
+                            prices: normalizedFromDoc.length ? normalizedFromDoc : [{ label: "Pieza", amount: "" }],
+                          });
+
+                          setEditingId(p.id);
+                          setPreview(p.img || null);
+                          setActiveLangTab("es");
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                      >
+                        Editar
+                      </button>
+
+                      <button
+                        className="px-3 py-1 rounded border border-red text-red hover:bg-red/10"
+                        onClick={() => confirmDelete(p)}
+                      >
+                        Eliminar
+                      </button>
+                    </div>
                   </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      className="px-3 py-1 rounded border border-rose hover:bg-rose/10"
-                      onClick={() => {
-                        const normalizedFromDoc =
-                          Array.isArray(p.prices) && p.prices.length
-                            ? p.prices.map((x) => ({ label: x.label || "", amount: x.amount ?? "" }))
-                            : [
-                                { label: "Pieza", amount: p.priceUnit ?? "" },
-                                ...(p.priceKilo ? [{ label: "Kilo", amount: p.priceKilo }] : []),
-                              ];
-
-                        setForm({
-                          titleEs: getES(p.title),
-                          titleEn: getEN(p.title),
-                          descEs: getES(p.desc),
-                          descEn: getEN(p.desc),
-                          portionEs: getES(p.portion || p.rendimiento),
-                          portionEn: getEN(p.portion || p.rendimiento),
-                          categoryKey: p.categoryKey || "",
-                          img: p.img || "",
-                          prices: normalizedFromDoc.length ? normalizedFromDoc : [{ label: "Pieza", amount: "" }],
-                        });
-
-                        setEditingId(p.id);
-                        setPreview(p.img || null);
-                        setActiveLangTab("es");
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                    >
-                      Editar
-                    </button>
-
-                    <button
-                      className="px-3 py-1 rounded border border-red text-red hover:bg-red/10"
-                      onClick={() => confirmDelete(p)}
-                    >
-                      Eliminar
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Modal confirmación */}

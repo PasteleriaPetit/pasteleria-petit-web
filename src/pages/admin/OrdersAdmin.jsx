@@ -9,6 +9,7 @@ import {
   updateDoc,
   orderBy,
   query,
+  limit,
   serverTimestamp,
 } from "firebase/firestore";
 import { toast } from "react-toastify";
@@ -36,7 +37,7 @@ export default function OrdersAdmin() {
 
   useEffect(() => {
     const colRef = collection(db, "orders");
-    const q = query(colRef, orderBy("createdAt", "desc"));
+    const q = query(colRef, orderBy("createdAt", "desc"), limit(50));
 
     const unsub = onSnapshot(
       q,

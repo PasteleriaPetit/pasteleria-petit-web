@@ -1,9 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faWhatsapp, faFacebook, faInstagram } from "@fortawesome/free-brands-svg-icons";
 import { db } from "../lib/firebase";
-import { collection, addDoc, serverTimestamp, onSnapshot, query, orderBy } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 import { toast } from "react-toastify";
 import { Link } from "react-router-dom";
 
@@ -24,15 +24,6 @@ export default function Home() {
   // --- Estado comentarios ---
   const [form, setForm] = useState({ nombre: "", correo: "", telefono: "", mensaje: "" });
   const [sending, setSending] = useState(false);
-  const [comentarios, setComentarios] = useState([]);
-
-  useEffect(() => {
-    const q = query(collection(db, "comentarios"), orderBy("fecha", "desc"));
-    const unsub = onSnapshot(q, (snap) => {
-      setComentarios(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
-    return () => unsub();
-  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { db } from "../lib/firebase";
-import { collection, onSnapshot } from "firebase/firestore";
+import { collection, getDocs } from "firebase/firestore";
 import { motion, AnimatePresence } from "framer-motion";
 import { Heart, X, Users } from "lucide-react";
 import { cld } from "../utils/cloudinary";
@@ -20,7 +20,7 @@ import GELATINA from "../assets/categorias-productos/gelatina.png";
 import SIN_AZUCAR from "../assets/categorias-productos/sin-azucar.png";
 import GALLETERIA from "../assets/categorias-productos/galleteria.png";
 import PANADERIA from "../assets/categorias-productos/panaderia.png";
-import REPOSTERIA from "../assets/categorias-productos/reposteria.png"; 
+import REPOSTERIA from "../assets/categorias-productos/reposteria.png";
 import QR from "../assets/qr-menu.png";
 import MENU from "../assets/menu-digital-pagina.pdf";
 import VELAS from "../assets/categorias-productos/velas.png";
@@ -29,6 +29,9 @@ import SELLO_SIN_AZUCAR from "../assets/categorias-productos/sello-sinazucar.png
 import SELLO_KETO from "../assets/categorias-productos/sello-keto.png";
 import MenuQR from "../components/MenuQR";
 import { QRCodeSVG } from "qrcode.react";
+
+const PRODUCTS_CACHE_KEY = "petitplaisir:products_cache_v1";
+const PRODUCTS_CACHE_TTL = 30 * 60 * 1000; // 30 minutos
 
 export default function Products() {
   const { t, i18n } = useTranslation();
@@ -92,13 +95,53 @@ export default function Products() {
     }));
 
   useEffect(() => {
-    const refCol = collection(db, "products");
-    const unsub = onSnapshot(refCol, (snap) => {
-      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setItems(docs);
-      setFiltered(docs);
-    });
-    return () => unsub();
+    let active = true;
+
+    const loadProducts = async () => {
+      try {
+        const cachedRaw = sessionStorage.getItem(PRODUCTS_CACHE_KEY);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (
+            parsed?.timestamp &&
+            Date.now() - parsed.timestamp < PRODUCTS_CACHE_TTL &&
+            Array.isArray(parsed.data) &&
+            parsed.data.length > 0
+          ) {
+            if (active) {
+              setItems(parsed.data);
+              setFiltered(parsed.data);
+            }
+            return;
+          }
+        }
+
+        const snap = await getDocs(collection(db, "products"));
+        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+        if (active) {
+          setItems(docs);
+          setFiltered(docs);
+        }
+
+        try {
+          sessionStorage.setItem(
+            PRODUCTS_CACHE_KEY,
+            JSON.stringify({ timestamp: Date.now(), data: docs })
+          );
+        } catch (storageErr) {
+          console.warn("No se pudo guardar caché de productos:", storageErr);
+        }
+      } catch (err) {
+        console.error("Error cargando productos:", err);
+      }
+    };
+
+    loadProducts();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -160,16 +203,15 @@ export default function Products() {
   const categoryLabelOf = (p) => p.category || "";
 
   // Helper para leer rendimiento/porciones desde Firestore
-    const portionOf = (p) => {
-      const raw = p.portion || p.rendimiento || p.yield;
-      if (!raw) return "";
-      if (typeof raw === "string") return raw.trim();
-      if (typeof raw === "object") {
-        // Busca primero el idioma actual; si está vacío, usa español o inglés
-        return (raw[lang] || raw.es || raw.en || "").trim();
-      }
-      return String(raw).trim();
-    };
+  const portionOf = (p) => {
+    const raw = p.portion || p.rendimiento || p.yield;
+    if (!raw) return "";
+    if (typeof raw === "string") return raw.trim();
+    if (typeof raw === "object") {
+      return (raw[lang] || raw.es || raw.en || "").trim();
+    }
+    return String(raw).trim();
+  };
 
   const priceOptionsOf = (p) => {
     if (Array.isArray(p.prices) && p.prices.length) {
@@ -204,11 +246,11 @@ export default function Products() {
           </div>
 
           <div className="flex justify-center md:justify-end">
-            <a 
+            <a
               href="https://res.cloudinary.com/drdabinip/image/upload/v1793219396/jrey7w2fjozx4ioufpb4.pdf"
-              target="_blank" 
-              rel="noopener noreferrer" 
-              className="group flex flex-col items-center" 
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex flex-col items-center"
               title="Abrir menú"
             >
               <div className="w-40 h-40 md:w-48 md:h-48 p-2.5 bg-cream rounded-xl border border-wine/20 shadow-sm group-hover:shadow-md transition flex items-center justify-center">

@@ -24,6 +24,32 @@ function getFirebaseAdmin() {
   return admin;
 }
 
+async function resolveIsAdmin(db, decodedToken, uid) {
+  if (!uid) return false;
+
+  if (
+    decodedToken?.admin === true ||
+    decodedToken?.role === "admin" ||
+    decodedToken?.role === "superadmin"
+  ) {
+    return true;
+  }
+
+  try {
+    const userSnap = await db.collection("users").doc(uid).get();
+    if (!userSnap.exists) return false;
+    const data = userSnap.data() || {};
+    return (
+      data.isAdmin === true ||
+      data.role === "admin" ||
+      data.role === "superadmin"
+    );
+  } catch (err) {
+    console.warn("No se pudo verificar rol de admin en Firestore:", err);
+    return false;
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", ["POST"]);
@@ -40,12 +66,22 @@ export default async function handler(req, res) {
     // 1. Validar autenticación de Firebase
     const authHeader = req.headers.authorization || "";
     let callerUid = null;
+    let isAdmin = false;
 
     if (authHeader.startsWith("Bearer ")) {
-      const idToken = authHeader.split("Bearer ")[1];
+      const idToken = authHeader.split("Bearer ")[1]?.trim();
+      if (!idToken) {
+        return res.status(401).json({
+          ok: false,
+          error: "unauthorized",
+          message: "Token de usuario faltante.",
+        });
+      }
+
       try {
         const decodedToken = await firebaseAdmin.auth().verifyIdToken(idToken);
         callerUid = decodedToken.uid;
+        isAdmin = await resolveIsAdmin(db, decodedToken, callerUid);
       } catch (authErr) {
         return res.status(401).json({
           ok: false,
@@ -62,7 +98,8 @@ export default async function handler(req, res) {
     const responseCode = String(req.body?.responseCode || "").trim();
     const authCode = String(req.body?.authCode || "").trim();
     const rawStatus = String(req.body?.rawStatus || "").trim();
-    // Extraer datos bancarios adicionales de NetPay
+
+    // Datos bancarios adicionales de NetPay
     const cardLast4 = String(req.body?.cardLast4 || "").trim();
     const cardBrand = String(req.body?.cardBrand || "").trim();
     const cardType = String(req.body?.cardType || "").trim();
@@ -104,15 +141,18 @@ export default async function handler(req, res) {
       });
     }
 
-    const order = orderSnap.data();
+    const order = orderSnap.data() || {};
 
-    // 5. Validar que pertenezca al usuario si viene autenticado
-    if (callerUid && order.customer?.uid && order.customer.uid !== callerUid) {
-      return res.status(403).json({
-        ok: false,
-        error: "forbidden",
-        message: "No tienes permiso para confirmar este pedido.",
-      });
+    // 5. Validar propiedad del pedido (salvo administrador)
+    const orderOwnerUid = order.customer?.uid;
+    if (orderOwnerUid && !isAdmin) {
+      if (!callerUid || callerUid !== orderOwnerUid) {
+        return res.status(403).json({
+          ok: false,
+          error: "forbidden",
+          message: "No tienes permiso para confirmar este pedido.",
+        });
+      }
     }
 
     // 6. Idempotencia: si ya está pagado y ya tiene Shipday, responder OK sin duplicar
@@ -133,12 +173,10 @@ export default async function handler(req, res) {
       shipdayResult = await createShipdayOrderCore(order, orderId, db);
     } catch (shipErr) {
       console.error("Error al procesar Shipday en confirm-payment:", shipErr);
-      shipdayError = shipErr.message || "Error al conectar con Shipday.";
+      shipdayError = shipErr?.message || "Error al conectar con Shipday.";
     }
 
-    
-
-    // Actualizar Firestore de forma atómica con la ficha bancaria
+    // 8. Actualizar Firestore de forma atómica con la ficha bancaria
     const updateData = {
       status: "paid",
       "payment.status": "paid",
@@ -162,6 +200,7 @@ export default async function handler(req, res) {
     if (shipdayResult?.shipdayOrderId) {
       updateData["shipday.status"] = "created";
       updateData["shipday.orderId"] = String(shipdayResult.shipdayOrderId);
+      updateData["shipday.error"] = admin.firestore.FieldValue.delete();
       updateData["shipday.createdAt"] = admin.firestore.FieldValue.serverTimestamp();
       updateData["shipday.lastAttemptAt"] = admin.firestore.FieldValue.serverTimestamp();
     } else {

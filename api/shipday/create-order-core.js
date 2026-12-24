@@ -1,19 +1,51 @@
 import admin from "firebase-admin";
 
+// Mapa de equivalencias hacia los IDs reales en la colección "branches"
+const BRANCH_ID_ALIASES = {
+  // Variantes de Circunvalación (incluyendo el typo histórico "circunavalacion")
+  circunvalacion: "circunvalacion",
+  "tienda-circunvalacion": "circunvalacion",
+  circunavalacion: "circunvalacion",
+  "tienda-circunavalacion": "circunvalacion",
+
+  // Variantes de Plan de San Luis / Country
+  country: "san-luis",
+  "tienda-country": "san-luis",
+  "san-luis": "san-luis",
+  "tienda-san-luis": "san-luis",
+  "plan-de-san-luis": "san-luis",
+  "tienda-plan-de-san-luis": "san-luis",
+};
+
+function resolveBranchId(rawBranch = "") {
+  const normalized = String(rawBranch)
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, "-");
+
+  if (!normalized) return "";
+  if (BRANCH_ID_ALIASES[normalized]) return BRANCH_ID_ALIASES[normalized];
+
+  // Si viene con prefijo "tienda-" (ej. "tienda-providencia"), quitarlo como respaldo
+  return normalized.replace(/^tienda-/, "");
+}
+
 // Normalización de teléfonos mexicanos
 function normalizeMexicanPhone(phone = "") {
-    const digits = String(phone).replace(/\D/g, "");
-    if (!digits) return "";
-    if (digits.length === 12 && digits.startsWith("52")) return `+${digits}`;
-    if (digits.length === 10) return `+52${digits}`;
-    return `+${digits}`;
+  const digits = String(phone).replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.length === 12 && digits.startsWith("52")) return `+${digits}`;
+  if (digits.length === 10) return `+52${digits}`;
+  return `+${digits}`;
 }
 
 // Dirección del cliente
 function buildCustomerAddress(address = {}) {
-    const street = [address.street, address.extNumber].filter(Boolean).join(" ");
-    const interior = address.intNumber ? `Int. ${address.intNumber}` : "";
-    return [
+  const street = [address.street, address.extNumber].filter(Boolean).join(" ");
+  const interior = address.intNumber ? `Int. ${address.intNumber}` : "";
+  return [
     street,
     interior,
     address.neighborhood,
@@ -21,58 +53,58 @@ function buildCustomerAddress(address = {}) {
     address.state,
     address.postalCode ? `CP ${address.postalCode}` : "",
     address.country || "México",
-    ]
+  ]
     .filter(Boolean)
     .join(", ");
 }
 
 // Dirección de la sucursal asignada
 function buildBranchAddress(branch = {}) {
-    if (branch.address?.formatted) return branch.address.formatted;
-    const address = branch.address || {};
-    const street = [address.street, address.extNumber].filter(Boolean).join(" ");
-    return [
+  if (branch.address?.formatted) return branch.address.formatted;
+  const address = branch.address || {};
+  const street = [address.street, address.extNumber].filter(Boolean).join(" ");
+  return [
     street,
     address.neighborhood,
     address.city,
     address.state,
     address.postalCode ? `CP ${address.postalCode}` : "",
     address.country || "México",
-    ]
+  ]
     .filter(Boolean)
     .join(", ");
 }
 
 // Conversión de ventana horaria
 function parseWindow(window = "") {
-    const [start, end] = String(window).split("-");
-    if (!start || !end) {
+  const [start, end] = String(window).split("-");
+  if (!start || !end) {
     throw new Error(`Ventana de entrega inválida: ${window}`);
-    }
-    return { start, end };
+  }
+  return { start, end };
 }
 
 // Conversión Guadalajara (UTC-6) a UTC
 function localMexicoTimeToUtc(dateString, timeString) {
-    const dateMatch = String(dateString).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    const timeMatch = String(timeString).match(/^(\d{2}):(\d{2})$/);
+  const dateMatch = String(dateString).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const timeMatch = String(timeString).match(/^(\d{2}):(\d{2})$/);
 
-    if (!dateMatch || !timeMatch) {
+  if (!dateMatch || !timeMatch) {
     throw new Error(`Fecha u hora inválida: ${dateString} ${timeString}`);
-    }
+  }
 
-    const year = Number(dateMatch[1]);
-    const month = Number(dateMatch[2]);
-    const day = Number(dateMatch[3]);
-    const hour = Number(timeMatch[1]);
-    const minute = Number(timeMatch[2]);
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
 
-    const utcDate = new Date(Date.UTC(year, month - 1, day, hour + 6, minute, 0));
+  const utcDate = new Date(Date.UTC(year, month - 1, day, hour + 6, minute, 0));
 
-    return {
+  return {
     date: utcDate.toISOString().slice(0, 10),
     time: utcDate.toISOString().slice(11, 19),
-    };
+  };
 }
 
 /**
@@ -97,13 +129,14 @@ export async function createShipdayOrderCore(order, orderId, db) {
     };
   }
 
-  // 2. Obtener sucursal
-  const branchId = order.delivery?.branchId;
+  // 2. Obtener y normalizar sucursal
+  const rawBranchId = order.delivery?.branchId || order.delivery?.branchName || "";
+  const branchId = resolveBranchId(rawBranchId);
   if (!branchId) throw new Error("El pedido no tiene branchId asignado.");
 
   const branchSnap = await db.collection("branches").doc(branchId).get();
   if (!branchSnap.exists) {
-    throw new Error(`Sucursal no encontrada en Firestore: ${branchId}`);
+    throw new Error(`Sucursal no encontrada en Firestore: ${branchId} (original: ${rawBranchId})`);
   }
   const branch = { id: branchSnap.id, ...branchSnap.data() };
 
